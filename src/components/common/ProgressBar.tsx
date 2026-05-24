@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet, Animated, Easing } from 'react-native';
+import { View, StyleSheet, Animated, Easing, Dimensions } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, borderRadius } from '../../theme';
 
@@ -9,6 +9,7 @@ interface ProgressBarProps {
   showGlow?: boolean;
   gradientColors?: string[];
   animated?: boolean;
+  maxWidth?: number;
 }
 
 export const ProgressBar: React.FC<ProgressBarProps> = ({
@@ -17,8 +18,10 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
   showGlow = true,
   gradientColors = colors.gradients.primary,
   animated = true,
+  maxWidth,
 }) => {
   const animatedWidth = React.useRef(new Animated.Value(0)).current;
+  const [containerWidth, setContainerWidth] = React.useState(maxWidth || Dimensions.get('window').width);
 
   React.useEffect(() => {
     if (animated) {
@@ -33,15 +36,22 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
     }
   }, [progress]);
 
-  const widthPercentage = animatedWidth.interpolate({
+  // Use numeric width instead of percentage strings
+  const widthInterpolated = animatedWidth.interpolate({
     inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
+    outputRange: [0, containerWidth],
   });
 
   return (
-    <View style={[styles.container, { height }]}>
+    <View 
+      style={[styles.container, { height }]}
+      onLayout={(e) => {
+        const width = e.nativeEvent.layout.width;
+        if (width > 0) setContainerWidth(width);
+      }}
+    >
       <View style={[styles.track, { height }]}>
-        <Animated.View style={[styles.progressContainer, { width: widthPercentage }]}>
+        <Animated.View style={[styles.progressContainer, { width: widthInterpolated }]}>
           <LinearGradient
             colors={gradientColors as [string, string, ...string[]]}
             start={{ x: 0, y: 0 }}

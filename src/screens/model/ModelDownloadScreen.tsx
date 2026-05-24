@@ -36,7 +36,10 @@ const ModelDownloadScreen: React.FC<Props> = ({ navigation }) => {
   useEffect(() => {
     const allModels = getAllModels();
     setModels(allModels);
-    setSelectedModel(getRecommendedModel());
+    
+    // Set recommended model as default
+    const recommended = getRecommendedModel();
+    setSelectedModel(recommended);
 
     Animated.timing(fadeAnim, {
       toValue: 1,
@@ -44,6 +47,7 @@ const ModelDownloadScreen: React.FC<Props> = ({ navigation }) => {
       useNativeDriver: true,
     }).start();
 
+    // Check downloaded models
     checkDownloadedModels();
   }, []);
 
@@ -61,12 +65,15 @@ const ModelDownloadScreen: React.FC<Props> = ({ navigation }) => {
   const handleDownload = async () => {
     if (!selectedModel) return;
 
-    if (downloadedModels.includes(selectedModel.id)) {
-      // Already downloaded, proceed to loading
-      navigation.navigate('ModelLoading');
+    const isAlreadyDownloaded = downloadedModels.includes(selectedModel.id);
+    
+    if (isAlreadyDownloaded) {
+      // Already downloaded, proceed directly to loading with the selected model
+      navigation.navigate('ModelLoading', { modelId: selectedModel.id });
       return;
     }
 
+    // Need to download the model
     setIsDownloading(true);
     setDownloadProgress(0);
 
@@ -76,9 +83,12 @@ const ModelDownloadScreen: React.FC<Props> = ({ navigation }) => {
       });
 
       if (success) {
+        // Save to storage
         await addDownloadedModel(selectedModel.id);
-        setDownloadedModels([...downloadedModels, selectedModel.id]);
-        navigation.navigate('ModelLoading');
+        // Update local state
+        setDownloadedModels(prev => [...prev, selectedModel.id]);
+        // Navigate to loading screen with the downloaded model ID
+        navigation.navigate('ModelLoading', { modelId: selectedModel.id });
       } else {
         Alert.alert('Download Failed', 'Unable to download the model. Please check your internet connection and try again.');
       }

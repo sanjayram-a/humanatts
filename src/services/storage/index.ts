@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { Platform } from 'react-native';
 import { AudioHistoryItem, AppSettings } from '../../types';
 
 const STORAGE_KEYS = {
@@ -9,11 +11,12 @@ const STORAGE_KEYS = {
   DOWNLOADED_MODELS: '@humana_downloaded_models',
   DOWNLOADED_VOICES: '@humana_downloaded_voices',
   USER_DATA: '@humana_user_data',
+  LOADED_MODEL_ID: '@humana_loaded_model_id',
 };
 
 // Default settings
 const DEFAULT_SETTINGS: AppSettings = {
-  defaultModelId: 'model_q8f16.onnx',
+  defaultModelId: 'model.onnx', // Changed to highest quality model
   defaultVoiceId: 'af_heart',
   defaultSpeed: 1.0,
   autoPlayGenerated: true,
@@ -144,6 +147,23 @@ export const removeDownloadedModel = async (modelId: string): Promise<void> => {
   await AsyncStorage.setItem(STORAGE_KEYS.DOWNLOADED_MODELS, JSON.stringify(updated));
 };
 
+// Loaded Model ID - persist which model was last loaded
+export const getLoadedModelId = async (): Promise<string | null> => {
+  try {
+    return await AsyncStorage.getItem(STORAGE_KEYS.LOADED_MODEL_ID);
+  } catch (error) {
+    return null;
+  }
+};
+
+export const setLoadedModelId = async (modelId: string): Promise<void> => {
+  await AsyncStorage.setItem(STORAGE_KEYS.LOADED_MODEL_ID, modelId);
+};
+
+export const clearLoadedModelId = async (): Promise<void> => {
+  await AsyncStorage.removeItem(STORAGE_KEYS.LOADED_MODEL_ID);
+};
+
 // Downloaded Voices
 export const getDownloadedVoices = async (): Promise<string[]> => {
   try {
@@ -193,4 +213,91 @@ export const getAudioFileSize = async (uri: string): Promise<number> => {
   } catch (error) {
     return 0;
   }
+};
+
+/**
+ * Share/export an audio file to system storage or other apps
+ */
+export const shareAudioFile = async (uri: string, title: string): Promise<boolean> => {
+  try {
+    const canShare = await Sharing.isAvailableAsync();
+    if (!canShare) {
+      console.warn('Sharing is not available on this device');
+      return false;
+    }
+    
+    await Sharing.shareAsync(uri, {
+      mimeType: 'audio/wav',
+      dialogTitle: `Share "${title}"`,
+      UTI: 'public.audio',
+    });
+    
+    return true;
+  } catch (error) {
+    console.error('Error sharing audio:', error);
+    return false;
+  }
+};
+
+/**
+ * Export audio file to the Downloads directory (Android) or share sheet (iOS)
+ */
+export const exportAudioToDownloads = async (
+  uri: string, 
+  title: string
+): Promise<{ success: boolean; path?: string; error?: string }> => {
+  try {
+    if (Platform.OS === 'android') {
+      // On Android, use SAF (Storage Access Framework) via sharing
+      // The user can choose to save to Downloads or any other location
+      const canShare = await Sharing.isAvailableAsync();
+      if (canShare) {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'audio/wav',
+          dialogTitle: `Save "${title}" to...`,
+        });
+        return { success: true };
+      }
+    }
+    
+    // On iOS or if sharing fails, use the share sheet
+    return { success: await shareAudioFile(uri, title) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Export failed';
+    return { success: false, error: message };
+  }
+};
+
+/**
+ * Get total storage used by audio files
+ */
+export const getAudioStorageUsed = async (): Promise<number> => {
+  try {
+    const history = await getAudioHistory();
+    let totalSize = 0;
+    
+    for (const item of history) {
+      if (item.fileUri) {
+        const size = await getAudioFileSize(item.fileUri);
+        totalSize += size;
+      }
+    }
+    
+    return totalSize;
+  } catch (error) {
+    return 0;
+  }
+};
+
+/**
+ * Format bytes to human-readable string
+ */
+export const formatBytes = (bytes: number): string => {
+  if (bytes === 0) return '0 B';
+  
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 };

@@ -6,32 +6,41 @@ import {
   Animated,
   StatusBar,
   Easing,
+  Dimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { RouteProp } from '@react-navigation/native';
 import Svg, { Path, Circle, G, Defs, RadialGradient, Stop } from 'react-native-svg';
 
 import { LoadingAnimation } from '../../components/common';
 import { colors, typography, spacing } from '../../theme';
 import { RootStackParamList } from '../../types';
 import { ttsEngine, getRecommendedModel } from '../../services/tts';
-import { getAppSettings } from '../../services/storage';
+import { getAppSettings, setLoadedModelId } from '../../services/storage';
 
 type Props = {
   navigation: NativeStackNavigationProp<RootStackParamList, 'ModelLoading'>;
+  route: RouteProp<RootStackParamList, 'ModelLoading'>;
 };
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
-const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
+const ModelLoadingScreen: React.FC<Props> = ({ navigation, route }) => {
   const [loadingMessage, setLoadingMessage] = useState('Initializing...');
   const [loadingSubtitle, setLoadingSubtitle] = useState('Please wait while we set things up');
+  const [dotsText, setDotsText] = useState('');
+  
+  // Get the modelId from route params or settings
+  const passedModelId = route?.params?.modelId;
+  
+  // Get screen width for progress bar calculation
+  const progressBarMaxWidth = Dimensions.get('window').width - 80; // Account for padding
   
   // Animations
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
-  const dotsAnim = useRef(new Animated.Value(0)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
   const waveAnim1 = useRef(new Animated.Value(0)).current;
   const waveAnim2 = useRef(new Animated.Value(0)).current;
@@ -63,15 +72,13 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
       ])
     ).start();
 
-    // Dots animation
-    Animated.loop(
-      Animated.timing(dotsAnim, {
-        toValue: 3,
-        duration: 1500,
-        easing: Easing.linear,
-        useNativeDriver: false,
-      })
-    ).start();
+    // Dots animation using interval instead of Animated (strings not supported)
+    const dotsInterval = setInterval(() => {
+      setDotsText(prev => {
+        if (prev === '...') return '';
+        return prev + '.';
+      });
+    }, 500);
 
     // Wave animations
     const createWaveAnimation = (anim: Animated.Value, delay: number) => {
@@ -99,6 +106,11 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
 
     // Load model
     loadModel();
+
+    // Cleanup
+    return () => {
+      clearInterval(dotsInterval);
+    };
   }, []);
 
   const loadModel = async () => {
@@ -106,8 +118,16 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
       setLoadingMessage('Loading settings...');
       setLoadingSubtitle('Getting your preferences');
       
-      const settings = await getAppSettings();
-      const modelId = settings.defaultModelId || getRecommendedModel().id;
+      // Use passed modelId if available, otherwise use settings
+      let modelId: string;
+      if (passedModelId) {
+        modelId = passedModelId;
+        console.log('Using passed model:', modelId);
+      } else {
+        const settings = await getAppSettings();
+        modelId = settings.defaultModelId || getRecommendedModel().id;
+        console.log('Using settings model:', modelId);
+      }
 
       Animated.timing(progressAnim, {
         toValue: 0.2,
@@ -124,11 +144,14 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
       if (!isDownloaded) {
         setLoadingMessage('Model not found');
         setLoadingSubtitle('Redirecting to download...');
+        console.error('Model not downloaded:', modelId);
         setTimeout(() => {
           navigation.replace('ModelDownload');
         }, 1000);
         return;
       }
+
+      console.log('Model is downloaded, proceeding to load:', modelId);
 
       Animated.timing(progressAnim, {
         toValue: 0.4,
@@ -151,11 +174,17 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
       if (!success) {
         setLoadingMessage('Failed to load model');
         setLoadingSubtitle('Please try again');
+        console.error('Failed to load model:', modelId);
         setTimeout(() => {
           navigation.replace('ModelDownload');
         }, 2000);
         return;
       }
+
+      console.log('Model loaded successfully:', modelId);
+      
+      // Save the loaded model ID for persistence
+      await setLoadedModelId(modelId);
 
       Animated.timing(progressAnim, {
         toValue: 0.9,
@@ -167,10 +196,12 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
       setLoadingMessage('Preparing voices...');
       setLoadingSubtitle('Setting up voice packs');
 
+      const settings = await getAppSettings();
       const voiceId = settings.defaultVoiceId || 'af_heart';
       const isVoiceDownloaded = await ttsEngine.isVoiceDownloaded(voiceId);
       
       if (!isVoiceDownloaded) {
+        console.log('Downloading default voice:', voiceId);
         await ttsEngine.downloadVoice(voiceId);
       }
 
@@ -195,9 +226,10 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
     }
   };
 
-  const dots = dotsAnim.interpolate({
-    inputRange: [0, 1, 2, 3],
-    outputRange: ['', '.', '..', '...'],
+  // Progress bar width interpolation (use numeric values, not percentages)
+  const progressWidth = progressAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, progressBarMaxWidth > 280 ? 280 : progressBarMaxWidth],
   });
 
   const wave1Scale = waveAnim1.interpolate({
@@ -228,11 +260,6 @@ const ModelLoadingScreen: React.FC<Props> = ({ navigation }) => {
   const wave3Opacity = waveAnim3.interpolate({
     inputRange: [0, 0.5, 1],
     outputRange: [0.5, 0.2, 0],
-  });
-
-  const progressWidth = progressAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
   });
 
   return (

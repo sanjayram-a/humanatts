@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { MODELS } from './models';
 import { VOICES } from './voices';
 import { GenerationStatus, TextChunk } from '../../types';
+import { phonemize as phonemizeText, normalizeText } from './phonemizer';
 
 // Constants
 const SAMPLE_RATE = 24000;
@@ -12,13 +13,17 @@ const STYLE_DIM = 256;
 const MAX_PHONEME_LENGTH = 510;
 const VOICE_DATA_URL = 'https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/voices';
 
-// Vocabulary mapping
+// Audio quality improvements
+const AUDIO_NORMALIZATION_FACTOR = 0.95; // Prevent clipping
+const AUDIO_DC_OFFSET_REMOVAL = true; // Remove DC offset for cleaner audio
+
+// Vocabulary mapping for tokenization
 const VOCAB = (() => {
   const _pad = '$';
   const _punctuation = ';:,.!?¡¿—…"«»"" ';
   const _letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
   const _letters_ipa =
-    'ɑɐɒæɓʙβɔɕçɗɖðʤəɘɚɛɜɝɞɟʄɡɠɢʛɦɧħɥʜɨɪʝɭɬɫɮʟɱɯɰŋɳɲɴøɵɸθœɶʘɹɺɾɻʀʁɽʂʃʈʧʉʊʋⱱʌɣɤʍχʎʏʑʐʒʔʡʕʢǀǁǂǃˈˌːˑʼʴʰʱʲʷˠˤ˞↓↑→↗↘\'̩\'ᵻ';
+    'ɑɐɒæɓʙβɔɕçɗɖðʤəɘɚɛɜɝɞɟʄɡɠɢʛɦɧħɥʜɨɪʝɭɬɫɮʟɱɯɰŋɳɲɴøɵɸθœɶʘɹɺɾɻʀʁɽʂʃʈʧʉʊʋⱱʌɣɤʍχʎʏʑʐʒʔʡʕʢǀǁǂǃˈˌːˑʼʴʰʱʲʷˠˤ˞↓↑→↗↘̩ᵻ';
 
   const symbols = [_pad, ..._punctuation.split(''), ..._letters.split(''), ..._letters_ipa.split('')];
   const dicts: Record<string, number> = {};
@@ -30,56 +35,65 @@ const VOCAB = (() => {
   return dicts;
 })();
 
-// Common word phoneme mappings
-const COMMON_WORD_PHONEMES: Record<string, string> = {
-  hello: 'hɛˈloʊ',
-  world: 'wˈɝld',
-  this: 'ðˈɪs',
-  is: 'ˈɪz',
-  a: 'ə',
-  test: 'tˈɛst',
-  of: 'ʌv',
-  the: 'ðə',
-  kokoro: 'kˈoʊkəɹoʊ',
-  text: 'tˈɛkst',
-  to: 'tˈuː',
-  speech: 'spˈiːtʃ',
-  system: 'sˈɪstəm',
-  running: 'ɹˈʌnɪŋ',
-  on: 'ˈɑːn',
-  expo: 'ˈɛkspoʊ',
-  with: 'wˈɪð',
-  onnx: 'ˈɑːnɛks',
-  runtime: 'ɹˈʌntaɪm',
-  and: 'ænd',
-  for: 'fɔːɹ',
-  you: 'juː',
-  are: 'ɑːɹ',
-  have: 'hæv',
-  it: 'ɪt',
-  not: 'nɑːt',
-  be: 'biː',
-  was: 'wʌz',
-  will: 'wɪl',
-};
-
 const ENGLISH_PHONEME_MAP: Record<string, string> = {
-  a: 'ə',
+  // Vowels
+  a: 'æ',
   e: 'ɛ',
   i: 'ɪ',
-  o: 'oʊ',
+  o: 'ɑ',
   u: 'ʌ',
+  
+  // Vowel combinations
+  ee: 'iː',
+  ea: 'iː',
+  oo: 'uː',
+  ou: 'aʊ',
+  ow: 'aʊ',
+  oi: 'ɔɪ',
+  oy: 'ɔɪ',
+  ai: 'eɪ',
+  ay: 'eɪ',
+  au: 'ɔː',
+  aw: 'ɔː',
+  
+  // Consonant combinations
   th: 'θ',
   sh: 'ʃ',
   ch: 'tʃ',
   ng: 'ŋ',
-  j: 'dʒ',
-  r: 'ɹ',
-  er: 'ɝ',
-  ar: 'ɑɹ',
-  or: 'ɔɹ',
+  ph: 'f',
+  gh: 'f',
+  wh: 'w',
+  
+  // R-colored vowels
+  er: 'ɜːɹ',
+  ar: 'ɑːɹ',
+  or: 'ɔːɹ',
   ir: 'ɪɹ',
-  ur: 'ʊɹ',
+  ur: 'ɜːɹ',
+  
+  // Single consonants
+  b: 'b',
+  c: 'k',
+  d: 'd',
+  f: 'f',
+  g: 'ɡ',
+  h: 'h',
+  j: 'dʒ',
+  k: 'k',
+  l: 'l',
+  m: 'm',
+  n: 'n',
+  p: 'p',
+  q: 'k',
+  r: 'ɹ',
+  s: 's',
+  t: 't',
+  v: 'v',
+  w: 'w',
+  x: 'ks',
+  y: 'j',
+  z: 'z',
 };
 
 class KokoroTTSEngine {
@@ -316,66 +330,10 @@ class KokoroTTSEngine {
   }
 
   /**
-   * Normalize text for phonemization
-   */
-  private normalizeText(text: string): string {
-    text = text.trim();
-    text = text.replace(/\s+/g, ' ');
-    text = text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
-    text = text.replace(/…/g, '...');
-    return text;
-  }
-
-  /**
-   * Phonemize text
+   * Phonemize text using improved phonemizer
    */
   private phonemize(text: string): string {
-    text = this.normalizeText(text);
-    const words = text.split(/\s+/);
-
-    const phonemizedWords = words.map((word) => {
-      const lowerWord = word.toLowerCase().replace(/[.,!?;:'"]/g, '');
-      if (COMMON_WORD_PHONEMES[lowerWord]) {
-        return COMMON_WORD_PHONEMES[lowerWord];
-      }
-
-      let phonemes = '';
-      let i = 0;
-
-      while (i < word.length) {
-        if (i < word.length - 1) {
-          const digraph = word.substring(i, i + 2).toLowerCase();
-          if (ENGLISH_PHONEME_MAP[digraph]) {
-            phonemes += ENGLISH_PHONEME_MAP[digraph];
-            i += 2;
-            continue;
-          }
-        }
-
-        const char = word[i].toLowerCase();
-        if (ENGLISH_PHONEME_MAP[char]) {
-          phonemes += ENGLISH_PHONEME_MAP[char];
-        } else if (/[a-z]/.test(char)) {
-          phonemes += char;
-        } else if (/[.,!?;:'"]/g.test(char)) {
-          phonemes += char;
-        }
-
-        i++;
-      }
-
-      if (phonemes.length > 2 && !/[.,!?;:'"]/g.test(phonemes)) {
-        const firstVowelMatch = phonemes.match(/[ɑɐɒæəɘɚɛɜɝɞɨɪʊʌɔoeiuaɑː]/);
-        if (firstVowelMatch && firstVowelMatch.index !== undefined) {
-          const vowelIndex = firstVowelMatch.index;
-          phonemes = phonemes.substring(0, vowelIndex) + 'ˈ' + phonemes.substring(vowelIndex);
-        }
-      }
-
-      return phonemes;
-    });
-
-    return phonemizedWords.join(' ');
+    return phonemizeText(text);
   }
 
   /**
@@ -386,7 +344,7 @@ class KokoroTTSEngine {
       phonemes = this.phonemize(phonemes);
     }
 
-    const tokens: number[] = [0]; // Start token
+    const tokens: number[] = [];
 
     for (const char of phonemes) {
       if (VOCAB[char] !== undefined) {
@@ -394,15 +352,38 @@ class KokoroTTSEngine {
       }
     }
 
-    tokens.push(0); // End token
+    // Enforce maximum token length (510 tokens + 2 pad tokens = 512 total)
+    // This is a hard limit for the Kokoro model
+    if (tokens.length > 510) {
+      console.warn(`Token length ${tokens.length} exceeds maximum 510, truncating`);
+      tokens.splice(510);
+    }
+
+    // Add pad tokens at start and end
+    tokens.unshift(0); // Start pad
+    tokens.push(0);    // End pad
+
     return tokens;
   }
 
   /**
    * Intelligently chunk long text for processing
    */
-  chunkText(text: string, maxChunkLength: number = 400): TextChunk[] {
+  chunkText(text: string, maxChunkLength: number = 300): TextChunk[] {
     const chunks: TextChunk[] = [];
+    
+    // For very short text, return as single chunk
+    if (text.length <= maxChunkLength) {
+      return [{
+        id: 0,
+        text: text.trim(),
+        startIndex: 0,
+        endIndex: text.length,
+        status: 'pending',
+      }];
+    }
+    
+    // Split by sentences first
     const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
     
     let currentChunk = '';
@@ -410,24 +391,45 @@ class KokoroTTSEngine {
     let chunkId = 0;
 
     for (const sentence of sentences) {
-      if (currentChunk.length + sentence.length <= maxChunkLength) {
-        currentChunk += sentence;
-      } else {
-        if (currentChunk) {
-          chunks.push({
-            id: chunkId++,
-            text: currentChunk.trim(),
-            startIndex: currentStartIndex,
-            endIndex: currentStartIndex + currentChunk.length,
-            status: 'pending',
-          });
-        }
+      const trimmedSentence = sentence.trim();
+      
+      // If adding this sentence would exceed limit, save current chunk
+      if (currentChunk.length > 0 && currentChunk.length + trimmedSentence.length > maxChunkLength) {
+        chunks.push({
+          id: chunkId++,
+          text: currentChunk.trim(),
+          startIndex: currentStartIndex,
+          endIndex: currentStartIndex + currentChunk.length,
+          status: 'pending',
+        });
         currentStartIndex += currentChunk.length;
-        currentChunk = sentence;
+        currentChunk = '';
+      }
+      
+      // If a single sentence is too long, split by commas/phrases
+      if (trimmedSentence.length > maxChunkLength) {
+        const phrases = trimmedSentence.split(/,\s+/);
+        for (const phrase of phrases) {
+          if (currentChunk.length + phrase.length > maxChunkLength && currentChunk) {
+            chunks.push({
+              id: chunkId++,
+              text: currentChunk.trim(),
+              startIndex: currentStartIndex,
+              endIndex: currentStartIndex + currentChunk.length,
+              status: 'pending',
+            });
+            currentStartIndex += currentChunk.length;
+            currentChunk = '';
+          }
+          currentChunk += (currentChunk ? ', ' : '') + phrase;
+        }
+      } else {
+        currentChunk += (currentChunk ? ' ' : '') + trimmedSentence;
       }
     }
 
-    if (currentChunk) {
+    // Add remaining chunk
+    if (currentChunk.trim()) {
       chunks.push({
         id: chunkId,
         text: currentChunk.trim(),
@@ -475,8 +477,17 @@ class KokoroTTSEngine {
 
       // Get voice data
       const voiceData = await this.getVoiceData(voiceId);
-      const offset = numTokens * STYLE_DIM;
+      
+      // Voice file contains style vectors for different token lengths
+      // Each vector is 256 floats (STYLE_DIM)
+      // Index by number of tokens (excluding pad tokens at start/end)
+      const numTokensForStyle = Math.min(Math.max(tokens.length - 2, 0), 509);
+      const offset = numTokensForStyle * STYLE_DIM;
       const styleData = voiceData.slice(offset, offset + STYLE_DIM);
+      
+      if (styleData.length !== STYLE_DIM) {
+        throw new Error(`Invalid style data length: ${styleData.length}, expected ${STYLE_DIM}`);
+      }
 
       this.updateStatus({
         phase: 'inferencing',
@@ -484,16 +495,28 @@ class KokoroTTSEngine {
         message: 'Running inference...',
       });
 
-      // Prepare inputs
+      // Prepare inputs with correct types and shapes
       const inputs: Record<string, Tensor> = {};
 
+      // Input IDs must be int64 with shape [1, sequence_length]
       try {
-        inputs['input_ids'] = new Tensor('int64', new Int32Array(tokens), [1, tokens.length]);
+        // Try BigInt64Array first (proper int64)
+        const int64Tokens = new BigInt64Array(tokens.map(t => BigInt(t)));
+        inputs['input_ids'] = new Tensor('int64', int64Tokens, [1, tokens.length]);
       } catch {
-        inputs['input_ids'] = new Tensor('int64', tokens as any, [1, tokens.length]);
+        // Fallback to Int32Array
+        try {
+          inputs['input_ids'] = new Tensor('int64', new Int32Array(tokens), [1, tokens.length]);
+        } catch {
+          // Last resort - use tokens as-is
+          inputs['input_ids'] = new Tensor('int64', tokens as any, [1, tokens.length]);
+        }
       }
 
+      // Style must be float32 with shape [1, 256]
       inputs['style'] = new Tensor('float32', new Float32Array(styleData), [1, STYLE_DIM]);
+      
+      // Speed must be float32 with shape [1]
       inputs['speed'] = new Tensor('float32', new Float32Array([speed]), [1]);
 
       const startTime = Date.now();
@@ -565,10 +588,36 @@ class KokoroTTSEngine {
 
   private floatArrayToWav(floatArray: Float32Array, sampleRate: number): ArrayBuffer {
     const numSamples = floatArray.length;
-    const int16Array = new Int16Array(numSamples);
-
+    
+    // Step 1: Remove DC offset for cleaner audio
+    let dcOffset = 0;
+    if (AUDIO_DC_OFFSET_REMOVAL) {
+      for (let i = 0; i < numSamples; i++) {
+        dcOffset += floatArray[i];
+      }
+      dcOffset /= numSamples;
+    }
+    
+    // Step 2: Find peak for normalization
+    let peak = 0;
     for (let i = 0; i < numSamples; i++) {
-      int16Array[i] = Math.max(-32768, Math.min(32767, Math.floor(floatArray[i] * 32767)));
+      const sample = floatArray[i] - dcOffset;
+      const absSample = Math.abs(sample);
+      if (absSample > peak) {
+        peak = absSample;
+      }
+    }
+    
+    // Step 3: Calculate normalization factor
+    const normFactor = peak > 0 ? (AUDIO_NORMALIZATION_FACTOR / peak) : 1.0;
+    
+    // Step 4: Convert to 16-bit PCM with normalization
+    const int16Array = new Int16Array(numSamples);
+    for (let i = 0; i < numSamples; i++) {
+      const normalizedSample = (floatArray[i] - dcOffset) * normFactor;
+      // Clamp to prevent any overflow
+      const clampedSample = Math.max(-1.0, Math.min(1.0, normalizedSample));
+      int16Array[i] = Math.floor(clampedSample * 32767);
     }
 
     const headerLength = 44;
@@ -587,16 +636,17 @@ class KokoroTTSEngine {
     view.setUint32(4, 36 + dataLength, true);
     writeString(8, 'WAVE');
     writeString(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
+    view.setUint32(16, 16, true); // Subchunk1Size (16 for PCM)
+    view.setUint16(20, 1, true); // AudioFormat (1 for PCM)
+    view.setUint16(22, 1, true); // NumChannels (1 for mono)
+    view.setUint32(24, sampleRate, true); // SampleRate
+    view.setUint32(28, sampleRate * 2, true); // ByteRate
+    view.setUint16(32, 2, true); // BlockAlign
+    view.setUint16(34, 16, true); // BitsPerSample
     writeString(36, 'data');
     view.setUint32(40, dataLength, true);
 
+    // Write audio data
     for (let i = 0; i < numSamples; i++) {
       view.setInt16(headerLength + i * 2, int16Array[i], true);
     }

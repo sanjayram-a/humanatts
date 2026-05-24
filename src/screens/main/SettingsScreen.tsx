@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,23 +8,47 @@ import {
   StatusBar,
   Alert,
   Linking,
+  Platform,
+  Modal,
+  FlatList,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import Svg, { Path, Circle } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 
-import { Card, Toggle, Button } from '../../components/common';
+import { Card, Toggle, Button, ProgressBar } from '../../components/common';
 import { colors, typography, spacing, borderRadius } from '../../theme';
-import { AppSettings } from '../../types';
-import { getAppSettings, saveAppSettings, clearAudioHistory } from '../../services/storage';
-import { ttsEngine, MODELS, getAllModels } from '../../services/tts';
-import { signOut } from '../../services/auth';
+import { AppSettings, RootStackParamList, Voice } from '../../types';
+import { 
+  getAppSettings, 
+  saveAppSettings, 
+  clearAudioHistory, 
+  getAudioStorageUsed, 
+  formatBytes,
+  getLoadedModelId,
+  setLoadedModelId,
+} from '../../services/storage';
+import { ttsEngine, MODELS, getAllModels, getAllVoices, VOICES } from '../../services/tts';
+import { signOut, getUserDisplayInfo, isSupabaseConfigured } from '../../services/auth';
+
+type ModelInfo = {
+  id: string;
+  name: string;
+  size: string;
+  description: string;
+  quality: string;
+  isDownloaded: boolean;
+  isLoaded: boolean;
+};
 
 const SettingsScreen: React.FC = () => {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  
   const [settings, setSettings] = useState<AppSettings>({
-    defaultModelId: 'model_q8f16.onnx',
+    defaultModelId: 'model.onnx',
     defaultVoiceId: 'af_heart',
     defaultSpeed: 1.0,
     autoPlayGenerated: true,
@@ -35,12 +59,38 @@ const SettingsScreen: React.FC = () => {
 
   const [currentModel, setCurrentModel] = useState<string | null>(null);
   const [storageUsed, setStorageUsed] = useState('0 MB');
+  const [userInfo, setUserInfo] = useState<{ name: string; email: string; avatar?: string }>({ 
+    name: 'Local User', 
+    email: 'user@local.app', 
+    avatar: undefined 
+  });
 
-  useEffect(() => {
-    loadSettings();
-    loadCurrentModel();
-    calculateStorageUsed();
-  }, []);
+  // Modal states
+  const [showModelModal, setShowModelModal] = useState(false);
+  const [showSpeedModal, setShowSpeedModal] = useState(false);
+  const [showVoiceModal, setShowVoiceModal] = useState(false);
+  
+  // Model data
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
+  const [isLoadingModel, setIsLoadingModel] = useState(false);
+
+  // Voice data
+  const [voices, setVoices] = useState<Voice[]>([]);
+  const [downloadedVoices, setDownloadedVoices] = useState<Set<string>>(new Set());
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSettings();
+      loadCurrentModel();
+      calculateStorageUsed();
+      loadUserInfo();
+      loadModels();
+      loadVoices();
+    }, [])
+  );
 
   const loadSettings = async () => {
     const loadedSettings = await getAppSettings();
@@ -53,9 +103,49 @@ const SettingsScreen: React.FC = () => {
   };
 
   const calculateStorageUsed = async () => {
-    // Simplified storage calculation
-    // In a real app, you'd calculate the actual size of models and audio files
-    setStorageUsed('~150 MB');
+    const bytes = await getAudioStorageUsed();
+    setStorageUsed(formatBytes(bytes));
+  };
+
+  const loadUserInfo = () => {
+    const info = getUserDisplayInfo();
+    setUserInfo(info);
+  };
+
+  const loadModels = async () => {
+    const allModels = getAllModels();
+    const currentModelId = ttsEngine.getCurrentModelId();
+    
+    const modelInfos: ModelInfo[] = await Promise.all(
+      allModels.map(async (model) => {
+        const isDownloaded = await ttsEngine.isModelDownloaded(model.id);
+        return {
+          id: model.id,
+          name: model.name,
+          size: model.size,
+          description: model.description,
+          quality: model.quality,
+          isDownloaded,
+          isLoaded: model.id === currentModelId,
+        };
+      })
+    );
+    
+    setModels(modelInfos);
+  };
+
+  const loadVoices = async () => {
+    const allVoices = getAllVoices();
+    setVoices(allVoices);
+    
+    const downloaded = new Set<string>();
+    for (const voice of allVoices) {
+      const isDownloaded = await ttsEngine.isVoiceDownloaded(voice.id);
+      if (isDownloaded) {
+        downloaded.add(voice.id);
+      }
+    }
+    setDownloadedVoices(downloaded);
   };
 
   const updateSetting = async <K extends keyof AppSettings>(
@@ -71,6 +161,106 @@ const SettingsScreen: React.FC = () => {
     }
   };
 
+  const handleDownloadModel = async (modelId: string) => {
+    try {
+      setIsDownloading(true);
+      setDownloadingModelId(modelId);
+      setDownloadProgress(0);
+      
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      
+      const success = await ttsEngine.downloadModel(modelId, (progress) => {
+        setDownloadProgress(progress);
+      });
+      
+      if (success) {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await loadModels();
+      } else {
+        Alert.alert('Download Failed', 'Could not download the model. Please try again.');
+      }
+    } catch (error) {
+      console.error('Download error:', error);
+      Alert.alert('Error', 'Failed to download model.');
+    } finally {
+      setIsDownloading(false);
+      setDownloadingModelId(null);
+      setDownloadProgress(0);
+    }
+  };
+
+  const handleLoadModel = async (modelId: string) => {
+    try {
+      setIsLoadingModel(true);
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      
+      // Unload current model first
+      await ttsEngine.unloadModel();
+      
+      const success = await ttsEngine.loadModel(modelId);
+      
+      if (success) {
+        await setLoadedModelId(modelId);
+        await updateSetting('defaultModelId', modelId);
+        setCurrentModel(modelId);
+        await loadModels();
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setShowModelModal(false);
+        Alert.alert('Model Loaded', `${MODELS[modelId]?.name || modelId} is now active.`);
+      } else {
+        Alert.alert('Load Failed', 'Could not load the model. Please try again.');
+      }
+    } catch (error) {
+      console.error('Load error:', error);
+      Alert.alert('Error', 'Failed to load model.');
+    } finally {
+      setIsLoadingModel(false);
+    }
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    if (modelId === currentModel) {
+      Alert.alert('Cannot Delete', 'This model is currently in use. Load a different model first.');
+      return;
+    }
+    
+    Alert.alert(
+      'Delete Model',
+      'Are you sure you want to delete this model? You will need to download it again.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            const success = await ttsEngine.deleteModel(modelId);
+            if (success) {
+              await loadModels();
+              await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleSelectVoice = async (voiceId: string) => {
+    if (!downloadedVoices.has(voiceId)) {
+      // Download voice first
+      const success = await ttsEngine.downloadVoice(voiceId);
+      if (success) {
+        setDownloadedVoices(prev => new Set([...prev, voiceId]));
+      } else {
+        Alert.alert('Download Failed', 'Could not download the voice.');
+        return;
+      }
+    }
+    
+    await updateSetting('defaultVoiceId', voiceId);
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setShowVoiceModal(false);
+  };
+
   const handleClearCache = () => {
     Alert.alert(
       'Clear Cache',
@@ -83,6 +273,7 @@ const SettingsScreen: React.FC = () => {
           onPress: async () => {
             await clearAudioHistory();
             await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            await calculateStorageUsed();
             Alert.alert('Cache Cleared', 'All cached audio files have been deleted.');
           },
         },
@@ -100,14 +291,20 @@ const SettingsScreen: React.FC = () => {
           text: 'Sign Out',
           style: 'destructive',
           onPress: async () => {
-            await signOut();
-            // Navigate to welcome screen - in a real app, you'd use navigation
-            Alert.alert('Signed Out', 'You have been signed out successfully.');
+            const result = await signOut();
+            if (result.error) {
+              Alert.alert('Error', result.error);
+            } else {
+              loadUserInfo();
+              Alert.alert('Signed Out', 'You have been signed out successfully.');
+            }
           },
         },
       ]
     );
   };
+
+  const speedOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
   const SettingRow: React.FC<{
     icon: React.ReactNode;
@@ -135,6 +332,252 @@ const SettingsScreen: React.FC = () => {
     </TouchableOpacity>
   );
 
+  // Model Selection Modal
+  const renderModelModal = () => (
+    <Modal
+      visible={showModelModal}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={() => setShowModelModal(false)}
+    >
+      <View style={styles.modalContainer}>
+        <LinearGradient
+          colors={[colors.background.primary, colors.background.secondary]}
+          style={styles.modalGradient}
+        >
+          <SafeAreaView style={styles.modalSafeArea}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Select Model</Text>
+              <TouchableOpacity onPress={() => setShowModelModal(false)}>
+                <Text style={styles.modalClose}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            
+            <FlatList
+              data={models}
+              keyExtractor={(item) => item.id}
+              contentContainerStyle={styles.modalList}
+              renderItem={({ item }) => (
+                <Card style={styles.modelCard}>
+                  <View style={styles.modelInfo}>
+                    <View style={styles.modelHeader}>
+                      <Text style={styles.modelName}>{item.name}</Text>
+                      {item.isLoaded && (
+                        <View style={styles.activeBadge}>
+                          <Text style={styles.activeBadgeText}>Active</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.modelDescription}>{item.description}</Text>
+                    <View style={styles.modelMeta}>
+                      <Text style={styles.modelSize}>{item.size}</Text>
+                      <Text style={styles.modelQuality}>Quality: {item.quality}</Text>
+                    </View>
+                  </View>
+                  
+                  {downloadingModelId === item.id ? (
+                    <View style={styles.downloadProgress}>
+                      <ProgressBar progress={downloadProgress} height={4} />
+                      <Text style={styles.downloadText}>
+                        {Math.round(downloadProgress * 100)}%
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.modelActions}>
+                      {!item.isDownloaded ? (
+                        <Button
+                          title="Download"
+                          onPress={() => handleDownloadModel(item.id)}
+                          size="small"
+                          disabled={isDownloading}
+                        />
+                      ) : item.isLoaded ? (
+                        <Text style={styles.loadedText}>Currently Loaded</Text>
+                      ) : (
+                        <View style={styles.modelButtons}>
+                          <Button
+                            title="Load"
+                            onPress={() => handleLoadModel(item.id)}
+                            size="small"
+                            loading={isLoadingModel}
+                          />
+                          <TouchableOpacity
+                            style={styles.deleteButton}
+                            onPress={() => handleDeleteModel(item.id)}
+                          >
+                            <Svg width={18} height={18} viewBox="0 0 24 24">
+                              <Path
+                                d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"
+                                fill={colors.error.main}
+                              />
+                            </Svg>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                </Card>
+              )}
+            />
+          </SafeAreaView>
+        </LinearGradient>
+      </View>
+    </Modal>
+  );
+
+  // Speed Selection Modal
+  const renderSpeedModal = () => (
+    <Modal
+      visible={showSpeedModal}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={() => setShowSpeedModal(false)}
+    >
+      <View style={styles.modalContainer}>
+        <LinearGradient
+          colors={[colors.background.primary, colors.background.secondary]}
+          style={styles.modalGradient}
+        >
+          <SafeAreaView style={styles.modalSafeArea}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Default Speed</Text>
+              <TouchableOpacity onPress={() => setShowSpeedModal(false)}>
+                <Text style={styles.modalClose}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            
+            <View style={styles.speedOptions}>
+              {speedOptions.map((speed) => (
+                <TouchableOpacity
+                  key={speed}
+                  style={[
+                    styles.speedOption,
+                    settings.defaultSpeed === speed && styles.speedOptionSelected,
+                  ]}
+                  onPress={async () => {
+                    await updateSetting('defaultSpeed', speed);
+                    setShowSpeedModal(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.speedOptionText,
+                      settings.defaultSpeed === speed && styles.speedOptionTextSelected,
+                    ]}
+                  >
+                    {speed.toFixed(2)}x
+                  </Text>
+                  {speed === 1.0 && (
+                    <Text style={styles.speedOptionLabel}>Normal</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SafeAreaView>
+        </LinearGradient>
+      </View>
+    </Modal>
+  );
+
+  // Voice Selection Modal
+  const renderVoiceModal = () => (
+    <Modal
+      visible={showVoiceModal}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={() => setShowVoiceModal(false)}
+    >
+      <View style={styles.modalContainer}>
+        <LinearGradient
+          colors={[colors.background.primary, colors.background.secondary]}
+          style={styles.modalGradient}
+        >
+          <SafeAreaView style={styles.modalSafeArea}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Default Voice</Text>
+              <TouchableOpacity onPress={() => setShowVoiceModal(false)}>
+                <Text style={styles.modalClose}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            
+            <FlatList
+              data={voices}
+              keyExtractor={(item) => item.id}
+              contentContainerStyle={styles.modalList}
+              renderItem={({ item }) => {
+                const isSelected = settings.defaultVoiceId === item.id;
+                const isDownloaded = downloadedVoices.has(item.id);
+                
+                return (
+                  <TouchableOpacity
+                    style={[
+                      styles.voiceOption,
+                      isSelected && styles.voiceOptionSelected,
+                    ]}
+                    onPress={() => handleSelectVoice(item.id)}
+                  >
+                    <View style={styles.voiceInfo}>
+                      <View style={styles.voiceHeader}>
+                        <Text style={[
+                          styles.voiceName,
+                          isSelected && styles.voiceNameSelected,
+                        ]}>
+                          {item.name}
+                        </Text>
+                        <View style={[
+                          styles.qualityBadge,
+                          { backgroundColor: getQualityColor(item.quality) + '20' }
+                        ]}>
+                          <Text style={[
+                            styles.qualityBadgeText,
+                            { color: getQualityColor(item.quality) }
+                          ]}>
+                            {item.quality}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.voiceTraits}>{item.traits}</Text>
+                      <Text style={styles.voiceLanguage}>
+                        {item.language} • {item.gender}
+                      </Text>
+                    </View>
+                    
+                    {!isDownloaded && (
+                      <Svg width={16} height={16} viewBox="0 0 24 24">
+                        <Path
+                          d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"
+                          fill={colors.text.tertiary}
+                        />
+                      </Svg>
+                    )}
+                    
+                    {isSelected && (
+                      <Svg width={20} height={20} viewBox="0 0 24 24">
+                        <Path
+                          d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"
+                          fill={colors.primary[500]}
+                        />
+                      </Svg>
+                    )}
+                  </TouchableOpacity>
+                );
+              }}
+            />
+          </SafeAreaView>
+        </LinearGradient>
+      </View>
+    </Modal>
+  );
+
+  const getQualityColor = (quality: string) => {
+    if (quality.startsWith('A')) return colors.success.main;
+    if (quality.startsWith('B')) return colors.primary[500];
+    if (quality.startsWith('C')) return colors.warning.main;
+    return colors.text.tertiary;
+  };
+
+  const selectedVoice = VOICES[settings.defaultVoiceId];
+
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" />
@@ -160,11 +603,11 @@ const SettingsScreen: React.FC = () => {
                   colors={colors.gradients.sunset}
                   style={styles.avatar}
                 >
-                  <Text style={styles.avatarText}>U</Text>
+                  <Text style={styles.avatarText}>{userInfo.name.charAt(0).toUpperCase()}</Text>
                 </LinearGradient>
                 <View style={styles.profileInfo}>
-                  <Text style={styles.profileName}>Local User</Text>
-                  <Text style={styles.profileEmail}>user@local.app</Text>
+                  <Text style={styles.profileName}>{userInfo.name}</Text>
+                  <Text style={styles.profileEmail}>{userInfo.email}</Text>
                 </View>
               </View>
             </Card>
@@ -183,31 +626,44 @@ const SettingsScreen: React.FC = () => {
                     </Svg>
                   }
                   title="Current Model"
-                  subtitle={currentModel ? MODELS[currentModel]?.name : 'None'}
-                  onPress={() => {
-                    Alert.alert('Change Model', 'Model management will be available in the next update.');
-                  }}
+                  subtitle={currentModel ? MODELS[currentModel]?.name : 'None loaded'}
+                  onPress={() => setShowModelModal(true)}
+                />
+              </Card>
+            </View>
+
+            {/* Voice & Playback Section */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Voice & Playback</Text>
+              <Card noPadding>
+                <SettingRow
+                  icon={
+                    <Svg width={20} height={20} viewBox="0 0 24 24">
+                      <Path
+                        d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"
+                        fill={colors.secondary[500]}
+                      />
+                    </Svg>
+                  }
+                  title="Default Voice"
+                  subtitle={selectedVoice ? `${selectedVoice.name} (${selectedVoice.gender})` : 'Not set'}
+                  onPress={() => setShowVoiceModal(true)}
                 />
                 <View style={styles.divider} />
                 <SettingRow
                   icon={
                     <Svg width={20} height={20} viewBox="0 0 24 24">
                       <Path
-                        d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"
-                        fill={colors.secondary[500]}
+                        d="M10 8v8l6-4-6-4zm11-5H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14z"
+                        fill={colors.accent[500]}
                       />
                     </Svg>
                   }
-                  title="Download More Models"
-                  subtitle="Browse available models"
+                  title="Default Speed"
+                  subtitle={`${settings.defaultSpeed.toFixed(1)}x`}
+                  onPress={() => setShowSpeedModal(true)}
                 />
-              </Card>
-            </View>
-
-            {/* Playback Section */}
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Playback</Text>
-              <Card noPadding>
+                <View style={styles.divider} />
                 <SettingRow
                   icon={
                     <Svg width={20} height={20} viewBox="0 0 24 24">
@@ -225,22 +681,6 @@ const SettingsScreen: React.FC = () => {
                       onValueChange={(value) => updateSetting('autoPlayGenerated', value)}
                     />
                   }
-                />
-                <View style={styles.divider} />
-                <SettingRow
-                  icon={
-                    <Svg width={20} height={20} viewBox="0 0 24 24">
-                      <Path
-                        d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"
-                        fill={colors.accent[500]}
-                      />
-                    </Svg>
-                  }
-                  title="Default Speed"
-                  subtitle={`${settings.defaultSpeed.toFixed(1)}x`}
-                  onPress={() => {
-                    Alert.alert('Default Speed', 'Speed preferences will be available in the next update.');
-                  }}
                 />
               </Card>
             </View>
@@ -283,7 +723,7 @@ const SettingsScreen: React.FC = () => {
                       />
                     </Svg>
                   }
-                  title="Storage Used"
+                  title="Audio Storage Used"
                   subtitle={storageUsed}
                 />
                 <View style={styles.divider} />
@@ -296,7 +736,7 @@ const SettingsScreen: React.FC = () => {
                       />
                     </Svg>
                   }
-                  title="Clear Cache"
+                  title="Clear Audio Cache"
                   subtitle="Delete cached audio files"
                   onPress={handleClearCache}
                 />
@@ -370,6 +810,10 @@ const SettingsScreen: React.FC = () => {
           </ScrollView>
         </SafeAreaView>
       </LinearGradient>
+      
+      {renderModelModal()}
+      {renderSpeedModal()}
+      {renderVoiceModal()}
     </View>
   );
 };
@@ -398,7 +842,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: spacing.screen.paddingHorizontal,
-    paddingBottom: spacing.xxxl,
+    paddingBottom: Platform.OS === 'ios' ? 120 : 100,
   },
   profileCard: {
     marginBottom: spacing.xl,
@@ -490,6 +934,184 @@ const styles = StyleSheet.create({
   footerSubtext: {
     ...typography.caption.medium,
     color: colors.text.disabled,
+  },
+  // Modal Styles
+  modalContainer: {
+    flex: 1,
+  },
+  modalGradient: {
+    flex: 1,
+  },
+  modalSafeArea: {
+    flex: 1,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: spacing.screen.paddingHorizontal,
+    paddingVertical: spacing.lg,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.neutral[800],
+  },
+  modalTitle: {
+    ...typography.headline.medium,
+    color: colors.text.primary,
+  },
+  modalClose: {
+    ...typography.label.large,
+    color: colors.primary[500],
+  },
+  modalList: {
+    padding: spacing.screen.paddingHorizontal,
+  },
+  // Model Card Styles
+  modelCard: {
+    marginBottom: spacing.md,
+  },
+  modelInfo: {
+    marginBottom: spacing.md,
+  },
+  modelHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.xs,
+  },
+  modelName: {
+    ...typography.title.medium,
+    color: colors.text.primary,
+    flex: 1,
+  },
+  activeBadge: {
+    backgroundColor: colors.success.main + '20',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    borderRadius: borderRadius.sm,
+  },
+  activeBadgeText: {
+    ...typography.caption.small,
+    color: colors.success.main,
+    fontWeight: '600',
+  },
+  modelDescription: {
+    ...typography.body.small,
+    color: colors.text.secondary,
+    marginBottom: spacing.sm,
+  },
+  modelMeta: {
+    flexDirection: 'row',
+    gap: spacing.md,
+  },
+  modelSize: {
+    ...typography.caption.medium,
+    color: colors.text.tertiary,
+  },
+  modelQuality: {
+    ...typography.caption.medium,
+    color: colors.text.tertiary,
+  },
+  modelActions: {
+    alignItems: 'flex-start',
+  },
+  modelButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  loadedText: {
+    ...typography.label.medium,
+    color: colors.success.main,
+  },
+  deleteButton: {
+    padding: spacing.sm,
+  },
+  downloadProgress: {
+    gap: spacing.xs,
+  },
+  downloadText: {
+    ...typography.caption.medium,
+    color: colors.text.tertiary,
+  },
+  // Speed Modal Styles
+  speedOptions: {
+    padding: spacing.screen.paddingHorizontal,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.md,
+  },
+  speedOption: {
+    width: '30%',
+    backgroundColor: colors.background.card,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  speedOptionSelected: {
+    borderColor: colors.primary[500],
+    backgroundColor: colors.primary[500] + '15',
+  },
+  speedOptionText: {
+    ...typography.headline.small,
+    color: colors.text.primary,
+  },
+  speedOptionTextSelected: {
+    color: colors.primary[500],
+  },
+  speedOptionLabel: {
+    ...typography.caption.small,
+    color: colors.text.tertiary,
+    marginTop: spacing.xs,
+  },
+  // Voice Modal Styles
+  voiceOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.background.card,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+    marginBottom: spacing.sm,
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  voiceOptionSelected: {
+    borderColor: colors.primary[500],
+    backgroundColor: colors.primary[500] + '10',
+  },
+  voiceInfo: {
+    flex: 1,
+  },
+  voiceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginBottom: spacing.xs,
+  },
+  voiceName: {
+    ...typography.title.small,
+    color: colors.text.primary,
+  },
+  voiceNameSelected: {
+    color: colors.primary[500],
+  },
+  qualityBadge: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    borderRadius: borderRadius.sm,
+  },
+  qualityBadgeText: {
+    ...typography.caption.small,
+    fontWeight: '600',
+  },
+  voiceTraits: {
+    ...typography.body.small,
+    color: colors.text.secondary,
+    marginBottom: spacing.xs,
+  },
+  voiceLanguage: {
+    ...typography.caption.medium,
+    color: colors.text.tertiary,
   },
 });
 

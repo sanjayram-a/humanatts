@@ -8,15 +8,17 @@ import {
   Platform,
   ScrollView,
   StatusBar,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import Svg, { Path } from 'react-native-svg';
 
-import { Button, TextInput, Card } from '../../components/common';
+import { Button, TextInput } from '../../components/common';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { RootStackParamList } from '../../types';
+import { signInWithEmail, signInWithGoogle, isSupabaseConfigured } from '../../services/auth';
 
 type Props = {
   navigation: NativeStackNavigationProp<RootStackParamList, 'SignIn'>;
@@ -27,7 +29,7 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
+  const [errors, setErrors] = useState<{ email?: string; password?: string; general?: string }>({});
 
   const validateForm = () => {
     const newErrors: { email?: string; password?: string } = {};
@@ -52,20 +54,52 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
     if (!validateForm()) return;
 
     setIsLoading(true);
-    // Auth is skipped - navigate directly to permissions
-    setTimeout(() => {
-      setIsLoading(false);
+    setErrors({});
+
+    try {
+      const result = await signInWithEmail(email, password);
+      
+      if (result.error) {
+        setErrors({ general: result.error });
+        return;
+      }
+
+      // Navigate to permissions/main
       navigation.navigate('Permissions');
-    }, 500);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Sign in failed';
+      setErrors({ general: message });
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleGoogleSignIn = async () => {
-    setIsLoading(true);
-    // Auth is skipped - navigate directly to permissions
-    setTimeout(() => {
-      setIsLoading(false);
+    if (!isSupabaseConfigured()) {
+      // Skip auth and go to permissions
       navigation.navigate('Permissions');
-    }, 500);
+      return;
+    }
+
+    setIsLoading(true);
+    setErrors({});
+
+    try {
+      const result = await signInWithGoogle();
+      
+      if (result.error) {
+        Alert.alert('Error', result.error);
+        return;
+      }
+
+      // OAuth will redirect, but for now navigate
+      navigation.navigate('Permissions');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Google sign in failed';
+      Alert.alert('Error', message);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -106,6 +140,13 @@ const SignInScreen: React.FC<Props> = ({ navigation }) => {
                   Sign in to continue creating amazing audio
                 </Text>
               </View>
+
+              {/* General Error */}
+              {errors.general && (
+                <View style={styles.errorBanner}>
+                  <Text style={styles.errorBannerText}>{errors.general}</Text>
+                </View>
+              )}
 
               {/* Form */}
               <View style={styles.form}>
@@ -265,6 +306,19 @@ const styles = StyleSheet.create({
   subtitle: {
     ...typography.body.large,
     color: colors.text.secondary,
+  },
+  errorBanner: {
+    backgroundColor: colors.error.main + '20',
+    borderColor: colors.error.main,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  errorBannerText: {
+    ...typography.body.small,
+    color: colors.error.main,
+    textAlign: 'center',
   },
   form: {
     gap: spacing.md,

@@ -8,6 +8,7 @@ import {
   StatusBar,
   Alert,
   RefreshControl,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -21,7 +22,14 @@ import { Card } from '../../components/common';
 import { AudioPlayer } from '../../components/audio';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { AudioHistoryItem } from '../../types';
-import { getAudioHistory, removeAudioFromHistory, clearAudioHistory } from '../../services/storage';
+import { 
+  getAudioHistory, 
+  removeAudioFromHistory, 
+  clearAudioHistory,
+  exportAudioToDownloads,
+  getAudioStorageUsed,
+  formatBytes,
+} from '../../services/storage';
 
 const HistoryScreen: React.FC = () => {
   const [history, setHistory] = useState<AudioHistoryItem[]>([]);
@@ -30,6 +38,7 @@ const HistoryScreen: React.FC = () => {
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [currentSound, setCurrentSound] = useState<Audio.Sound | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [storageUsed, setStorageUsed] = useState<string>('0 B');
 
   useFocusEffect(
     useCallback(() => {
@@ -46,6 +55,10 @@ const HistoryScreen: React.FC = () => {
     try {
       const items = await getAudioHistory();
       setHistory(items);
+      
+      // Calculate storage used
+      const bytes = await getAudioStorageUsed();
+      setStorageUsed(formatBytes(bytes));
     } catch (error) {
       console.error('Error loading history:', error);
     } finally {
@@ -133,9 +146,25 @@ const HistoryScreen: React.FC = () => {
         mimeType: 'audio/wav',
         dialogTitle: 'Share Audio',
       });
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (error) {
       console.error('Error sharing:', error);
       Alert.alert('Error', 'Could not share audio file.');
+    }
+  };
+
+  const handleExport = async (item: AudioHistoryItem) => {
+    try {
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const result = await exportAudioToDownloads(item.fileUri, item.title);
+      if (result.success) {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else if (result.error) {
+        Alert.alert('Export Failed', result.error);
+      }
+    } catch (error) {
+      console.error('Error exporting:', error);
+      Alert.alert('Error', 'Could not export audio file.');
     }
   };
 
@@ -280,6 +309,18 @@ const HistoryScreen: React.FC = () => {
                 <Text style={styles.expandedMetaValue}>{formatFileSize(item.fileSize)}</Text>
               </View>
             </View>
+            <TouchableOpacity
+              style={styles.exportButton}
+              onPress={() => handleExport(item)}
+            >
+              <Svg width={16} height={16} viewBox="0 0 24 24">
+                <Path
+                  d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"
+                  fill={colors.primary[500]}
+                />
+              </Svg>
+              <Text style={styles.exportButtonText}>Export to Downloads</Text>
+            </TouchableOpacity>
           </View>
         )}
       </Card>
@@ -316,7 +357,7 @@ const HistoryScreen: React.FC = () => {
             <View>
               <Text style={styles.title}>History</Text>
               <Text style={styles.subtitle}>
-                {history.length} saved audio{history.length !== 1 ? 's' : ''}
+                {history.length} saved audio{history.length !== 1 ? 's' : ''} • {storageUsed}
               </Text>
             </View>
             {history.length > 0 && (
@@ -391,7 +432,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: spacing.screen.paddingHorizontal,
-    paddingBottom: spacing.xxxl,
+    paddingBottom: Platform.OS === 'ios' ? 120 : 100, // Extra padding for tab bar
   },
   emptyContent: {
     flex: 1,
@@ -473,6 +514,21 @@ const styles = StyleSheet.create({
   expandedMetaValue: {
     ...typography.label.medium,
     color: colors.text.secondary,
+  },
+  exportButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primary[500] + '20',
+    borderRadius: borderRadius.lg,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    marginTop: spacing.md,
+    gap: spacing.sm,
+  },
+  exportButtonText: {
+    ...typography.label.medium,
+    color: colors.primary[500],
   },
   emptyState: {
     flex: 1,

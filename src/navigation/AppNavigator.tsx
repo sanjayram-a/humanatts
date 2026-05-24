@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { View, StyleSheet, Platform } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
+import { supabase, getCurrentSession } from '../services/auth';
 
 import { RootStackParamList, MainTabParamList } from '../types';
 import { colors, borderRadius } from '../theme';
@@ -27,6 +28,28 @@ import SettingsScreen from '../screens/main/SettingsScreen';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
+
+// Auth state hook
+function useAuthState() {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  
+  useEffect(() => {
+    // Check initial session
+    const session = getCurrentSession();
+    setIsAuthenticated(!!session);
+    
+    // Listen for auth changes
+    if (supabase) {
+      const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+        setIsAuthenticated(!!session);
+      });
+      
+      return () => subscription.unsubscribe();
+    }
+  }, []);
+  
+  return isAuthenticated;
+}
 
 // Tab Bar Icons
 const HomeIcon = ({ focused }: { focused: boolean }) => (
@@ -58,15 +81,29 @@ const SettingsIcon = ({ focused }: { focused: boolean }) => (
 
 // Main Tab Navigator
 function MainTabs() {
+  const insets = useSafeAreaInsets();
+  
   return (
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
-        tabBarStyle: styles.tabBar,
+        tabBarStyle: {
+          backgroundColor: colors.background.secondary,
+          borderTopWidth: 0,
+          height: 60 + insets.bottom,
+          paddingTop: 8,
+          paddingBottom: insets.bottom > 0 ? insets.bottom : 10,
+          elevation: 0,
+          shadowOpacity: 0,
+        },
         tabBarActiveTintColor: colors.primary[500],
         tabBarInactiveTintColor: colors.text.tertiary,
-        tabBarLabelStyle: styles.tabBarLabel,
-        tabBarItemStyle: styles.tabBarItem,
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '500',
+          marginTop: -4,
+          marginBottom: 4,
+        },
       }}
     >
       <Tab.Screen
@@ -99,6 +136,13 @@ function MainTabs() {
 
 // Root Navigator
 export function AppNavigator() {
+  const isAuthenticated = useAuthState();
+  
+  // Show nothing while checking auth state
+  if (isAuthenticated === null) {
+    return null;
+  }
+  
   return (
     <NavigationContainer>
       <Stack.Navigator
@@ -107,14 +151,19 @@ export function AppNavigator() {
           contentStyle: { backgroundColor: colors.background.primary },
           animation: 'fade',
         }}
+        initialRouteName={isAuthenticated ? 'Main' : 'Welcome'}
       >
-        {/* Onboarding Flow */}
-        <Stack.Screen name="Welcome" component={WelcomeScreen} />
-        <Stack.Screen name="SignIn" component={SignInScreen} />
-        <Stack.Screen name="SignUp" component={SignUpScreen} />
-        <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+        {!isAuthenticated ? (
+          <>
+            {/* Onboarding Flow */}
+            <Stack.Screen name="Welcome" component={WelcomeScreen} />
+            <Stack.Screen name="SignIn" component={SignInScreen} />
+            <Stack.Screen name="SignUp" component={SignUpScreen} />
+            <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+          </>
+        ) : null}
         
-        {/* Setup Flow */}
+        {/* Setup Flow - always available */}
         <Stack.Screen name="Permissions" component={PermissionsScreen} />
         <Stack.Screen name="ModelDownload" component={ModelDownloadScreen} />
         <Stack.Screen name="ModelLoading" component={ModelLoadingScreen} />
@@ -126,24 +175,6 @@ export function AppNavigator() {
   );
 }
 
-const styles = StyleSheet.create({
-  tabBar: {
-    backgroundColor: colors.background.secondary,
-    borderTopWidth: 0,
-    height: Platform.OS === 'ios' ? 88 : 68,
-    paddingTop: 8,
-    paddingBottom: Platform.OS === 'ios' ? 28 : 8,
-    elevation: 0,
-    shadowOpacity: 0,
-  },
-  tabBarLabel: {
-    fontSize: 11,
-    fontWeight: '500',
-    marginTop: 4,
-  },
-  tabBarItem: {
-    paddingVertical: 4,
-  },
-});
+const styles = StyleSheet.create({});
 
 export default AppNavigator;

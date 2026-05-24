@@ -17,6 +17,7 @@ import Svg, { Path } from 'react-native-svg';
 import { Button, TextInput } from '../../components/common';
 import { colors, typography, spacing } from '../../theme';
 import { RootStackParamList } from '../../types';
+import { resetPassword, isSupabaseConfigured } from '../../services/auth';
 
 type Props = {
   navigation: NativeStackNavigationProp<RootStackParamList, 'ForgotPassword'>;
@@ -41,11 +42,25 @@ const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
     setIsLoading(true);
     setError('');
 
-    // Auth is skipped - show success message
-    setTimeout(() => {
+    try {
+      if (!isSupabaseConfigured()) {
+        // Auth not configured, show success message anyway
+        setIsEmailSent(true);
+        return;
+      }
+
+      const result = await resetPassword(email);
+      
+      if (result.error) {
+        setError(result.error);
+      } else {
+        setIsEmailSent(true);
+      }
+    } catch (err) {
+      setError('An unexpected error occurred. Please try again.');
+    } finally {
       setIsLoading(false);
-      setIsEmailSent(true);
-    }, 1000);
+    }
   };
 
   if (isEmailSent) {

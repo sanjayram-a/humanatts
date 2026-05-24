@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Dimensions,
+  Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -21,12 +22,39 @@ import * as Haptics from 'expo-haptics';
 import { Button, TextInput, Card, Chip, ProgressBar } from '../../components/common';
 import { AudioPlayer } from '../../components/audio';
 import { colors, typography, spacing, borderRadius } from '../../theme';
-import { ttsEngine, getAllVoices, MODELS } from '../../services/tts';
-import { pickDocument, getDocumentContent, cleanTextForTTS, estimateWordCount } from '../../services/documents';
+import { ttsEngine, getAllVoices, MODELS, VOICES } from '../../services/tts';
+import { 
+  pickDocument, 
+  getDocumentContent, 
+  cleanTextForTTS, 
+  estimateWordCount,
+  estimateAudioDuration,
+  formatDuration,
+  createTTSChunks,
+} from '../../services/documents';
 import { saveAudioToHistory, saveAudioFilePermanently, getAudioFileSize, getAppSettings } from '../../services/storage';
 import { Voice, GenerationStatus, AudioHistoryItem } from '../../types';
 
 const { width } = Dimensions.get('window');
+
+// Helper function to get color based on voice quality grade
+const getQualityColor = (quality: string): string => {
+  switch (quality) {
+    case 'A':
+    case 'A-':
+      return '#4CAF50'; // Green
+    case 'B+':
+    case 'B':
+      return '#8BC34A'; // Light green
+    case 'B-':
+      return '#FFC107'; // Amber
+    case 'C+':
+    case 'C':
+      return '#FF9800'; // Orange
+    default:
+      return '#9E9E9E'; // Gray
+  }
+};
 
 const HomeScreen: React.FC = () => {
   // Text input
@@ -52,6 +80,23 @@ const HomeScreen: React.FC = () => {
 
   // Document
   const [documentName, setDocumentName] = useState<string | null>(null);
+  const [estimatedDuration, setEstimatedDuration] = useState<string>('');
+  const [isLongText, setIsLongText] = useState(false);
+
+  // Track changes for regenerate indicator
+  const [lastGeneratedText, setLastGeneratedText] = useState('');
+  const [lastGeneratedVoiceId, setLastGeneratedVoiceId] = useState<string | null>(null);
+  const [lastGeneratedSpeed, setLastGeneratedSpeed] = useState(1.0);
+
+  // Check if regeneration is needed
+  const needsRegeneration = useMemo(() => {
+    if (!generatedSound || !lastGeneratedText) return false;
+    return (
+      text !== lastGeneratedText ||
+      selectedVoice?.id !== lastGeneratedVoiceId ||
+      speed !== lastGeneratedSpeed
+    );
+  }, [text, selectedVoice?.id, speed, generatedSound, lastGeneratedText, lastGeneratedVoiceId, lastGeneratedSpeed]);
 
   useEffect(() => {
     loadVoices();
@@ -75,8 +120,16 @@ const HomeScreen: React.FC = () => {
   );
 
   useEffect(() => {
-    setWordCount(estimateWordCount(text));
-  }, [text]);
+    const count = estimateWordCount(text);
+    setWordCount(count);
+    
+    // Estimate duration
+    const duration = estimateAudioDuration(text, speed);
+    setEstimatedDuration(formatDuration(duration));
+    
+    // Check if text is too long for single generation
+    setIsLongText(count > 300);
+  }, [text, speed]);
 
   const loadVoices = async () => {
     const allVoices = getAllVoices();
@@ -92,11 +145,11 @@ const HomeScreen: React.FC = () => {
     }
     setDownloadedVoices(downloaded);
 
-    // Set default voice
-    if (allVoices.length > 0) {
-      const defaultVoice = allVoices.find(v => v.id === 'af_heart') || allVoices[0];
-      setSelectedVoice(defaultVoice);
-    }
+    // Load settings and set default voice
+    const settings = await getAppSettings();
+    const defaultVoiceId = settings.defaultVoiceId || 'af_heart';
+    const defaultVoice = allVoices.find(v => v.id === defaultVoiceId) || allVoices[0];
+    setSelectedVoice(defaultVoice);
   };
 
   const loadSettings = async () => {
@@ -110,14 +163,46 @@ const HomeScreen: React.FC = () => {
       if (!doc) return;
 
       setDocumentName(doc.name);
-      const content = await getDocumentContent(doc);
-      const cleanedContent = cleanTextForTTS(content);
-      setText(cleanedContent);
-
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      
+      // Show loading indicator
+      setGenerationStatus({
+        phase: 'tokenizing',
+        progress: 0.2,
+        message: `Reading ${doc.type.toUpperCase()} file...`,
+      });
+      
+      try {
+        const content = await getDocumentContent(doc);
+        const cleanedContent = cleanTextForTTS(content);
+        
+        if (cleanedContent.length < 10) {
+          throw new Error('No readable text found in the document.');
+        }
+        
+        setText(cleanedContent);
+        
+        const wordCount = estimateWordCount(cleanedContent);
+        const duration = estimateAudioDuration(cleanedContent, speed);
+        
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        
+        // Show info about extracted content
+        Alert.alert(
+          'Document Imported',
+          `Extracted ${wordCount} words from "${doc.name}".\n\nEstimated audio duration: ${formatDuration(duration)}${wordCount > 300 ? '\n\nNote: Long text will be processed in chunks.' : ''}`,
+          [{ text: 'OK' }]
+        );
+      } catch (extractError) {
+        const message = extractError instanceof Error ? extractError.message : 'Could not read the document.';
+        Alert.alert('Extraction Error', message);
+        setDocumentName(null);
+      }
+      
+      setGenerationStatus(null);
     } catch (error) {
       console.error('Error picking document:', error);
       Alert.alert('Error', 'Could not read the document. Please try a different file.');
+      setGenerationStatus(null);
     }
   };
 
@@ -190,6 +275,12 @@ const HomeScreen: React.FC = () => {
       if (result) {
         setGeneratedSound(result.sound);
         setGeneratedUri(result.uri);
+        
+        // Save generation state for regenerate tracking
+        setLastGeneratedText(text);
+        setLastGeneratedVoiceId(selectedVoice.id);
+        setLastGeneratedSpeed(speed);
+        
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
         // Auto-play if enabled
@@ -253,6 +344,19 @@ const HomeScreen: React.FC = () => {
     await Haptics.selectionAsync();
   };
 
+  const handleClearText = async () => {
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setText('');
+    setDocumentName(null);
+    setLastGeneratedText('');
+    setLastGeneratedVoiceId(null);
+    if (generatedSound) {
+      await generatedSound.unloadAsync();
+      setGeneratedSound(null);
+      setGeneratedUri(null);
+    }
+  };
+
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" />
@@ -311,6 +415,26 @@ const HomeScreen: React.FC = () => {
 
               {/* Text Input */}
               <Card style={styles.textCard}>
+                {/* Card Header with Clear Button */}
+                <View style={styles.textCardHeader}>
+                  <Text style={styles.textCardTitle}>Text to Speech</Text>
+                  {text.length > 0 && (
+                    <TouchableOpacity 
+                      style={styles.clearButton} 
+                      onPress={handleClearText}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    >
+                      <Svg width={16} height={16} viewBox="0 0 24 24">
+                        <Path 
+                          d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" 
+                          fill={colors.text.tertiary} 
+                        />
+                      </Svg>
+                      <Text style={styles.clearButtonText}>Clear</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
                 <TextInput
                   placeholder="Enter or paste your text here..."
                   value={text}
@@ -321,44 +445,92 @@ const HomeScreen: React.FC = () => {
                 />
                 <View style={styles.textStats}>
                   <Text style={styles.wordCount}>{wordCount} words</Text>
-                  <Text style={styles.charCount}>{text.length} characters</Text>
+                  <Text style={styles.charCount}>{estimatedDuration || '0s'}</Text>
                 </View>
+                {isLongText && (
+                  <View style={styles.longTextWarning}>
+                    <Svg width={14} height={14} viewBox="0 0 24 24">
+                      <Path
+                        d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"
+                        fill={colors.warning.main}
+                      />
+                    </Svg>
+                    <Text style={styles.longTextWarningText}>
+                      Long text will be processed in chunks
+                    </Text>
+                  </View>
+                )}
+                
+                {/* Regenerate Indicator */}
+                {needsRegeneration && (
+                  <TouchableOpacity 
+                    style={styles.regenerateIndicator}
+                    onPress={handleGenerate}
+                  >
+                    <Svg width={16} height={16} viewBox="0 0 24 24">
+                      <Path
+                        d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"
+                        fill={colors.accent[500]}
+                      />
+                    </Svg>
+                    <Text style={styles.regenerateText}>
+                      Text or settings changed - Tap to regenerate
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </Card>
 
               {/* Voice Selection */}
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Voice</Text>
+                <View style={styles.sectionHeader}>
+                  <Text style={styles.sectionTitle}>Voice</Text>
+                  {selectedVoice && (
+                    <View style={styles.selectedVoiceInfo}>
+                      <Text style={styles.selectedVoiceTraits}>{selectedVoice.traits}</Text>
+                    </View>
+                  )}
+                </View>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.voiceList}
                 >
-                  {voices.slice(0, 8).map((voice) => (
-                    <TouchableOpacity
-                      key={voice.id}
-                      style={[
-                        styles.voiceChip,
-                        selectedVoice?.id === voice.id && styles.voiceChipSelected,
-                        !downloadedVoices.has(voice.id) && styles.voiceChipNotDownloaded,
-                      ]}
-                      onPress={() => handleVoiceSelect(voice)}
-                    >
-                      <Text
+                  {voices.slice(0, 10).map((voice) => {
+                    const qualityColor = getQualityColor(voice.quality);
+                    return (
+                      <TouchableOpacity
+                        key={voice.id}
                         style={[
-                          styles.voiceName,
-                          selectedVoice?.id === voice.id && styles.voiceNameSelected,
+                          styles.voiceChip,
+                          selectedVoice?.id === voice.id && styles.voiceChipSelected,
+                          !downloadedVoices.has(voice.id) && styles.voiceChipNotDownloaded,
                         ]}
+                        onPress={() => handleVoiceSelect(voice)}
                       >
-                        {voice.name}
-                      </Text>
-                      <Text style={styles.voiceLanguage}>{voice.gender}</Text>
-                      {!downloadedVoices.has(voice.id) && (
-                        <Svg width={12} height={12} viewBox="0 0 24 24" style={styles.downloadIcon}>
-                          <Path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill={colors.primary[500]} />
-                        </Svg>
-                      )}
-                    </TouchableOpacity>
-                  ))}
+                        <View style={styles.voiceChipHeader}>
+                          <Text
+                            style={[
+                              styles.voiceName,
+                              selectedVoice?.id === voice.id && styles.voiceNameSelected,
+                            ]}
+                          >
+                            {voice.name}
+                          </Text>
+                          <View style={[styles.qualityBadge, { backgroundColor: qualityColor + '30' }]}>
+                            <Text style={[styles.qualityText, { color: qualityColor }]}>
+                              {voice.quality}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={styles.voiceLanguage}>{voice.gender}</Text>
+                        {!downloadedVoices.has(voice.id) && (
+                          <Svg width={12} height={12} viewBox="0 0 24 24" style={styles.downloadIcon}>
+                            <Path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill={colors.primary[500]} />
+                          </Svg>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
                 </ScrollView>
               </View>
 
@@ -473,7 +645,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: spacing.screen.paddingHorizontal,
-    paddingBottom: spacing.xxxl,
+    paddingBottom: Platform.OS === 'ios' ? 120 : 100, // Extra padding for tab bar
   },
   documentIndicator: {
     flexDirection: 'row',
@@ -493,6 +665,29 @@ const styles = StyleSheet.create({
   textCard: {
     marginBottom: spacing.lg,
   },
+  textCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.sm,
+  },
+  textCardTitle: {
+    ...typography.label.large,
+    color: colors.text.secondary,
+  },
+  clearButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    borderRadius: borderRadius.sm,
+    backgroundColor: colors.background.elevated,
+    gap: 4,
+  },
+  clearButtonText: {
+    ...typography.caption.medium,
+    color: colors.text.tertiary,
+  },
   textInputContainer: {
     marginBottom: 0,
   },
@@ -511,26 +706,73 @@ const styles = StyleSheet.create({
     ...typography.caption.medium,
     color: colors.text.tertiary,
   },
+  longTextWarning: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.warning.main + '15',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: borderRadius.sm,
+    marginTop: spacing.sm,
+    gap: spacing.xs,
+  },
+  longTextWarningText: {
+    ...typography.caption.small,
+    color: colors.warning.main,
+  },
+  regenerateIndicator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.accent[500] + '20',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: borderRadius.md,
+    marginTop: spacing.sm,
+    gap: spacing.sm,
+  },
+  regenerateText: {
+    ...typography.caption.medium,
+    color: colors.accent[500],
+    flex: 1,
+  },
   section: {
     marginBottom: spacing.lg,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.sm,
   },
   sectionTitle: {
     ...typography.label.large,
     color: colors.text.secondary,
-    marginBottom: spacing.sm,
+  },
+  selectedVoiceInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  selectedVoiceTraits: {
+    ...typography.caption.small,
+    color: colors.text.tertiary,
   },
   voiceList: {
     gap: spacing.sm,
   },
   voiceChip: {
     backgroundColor: colors.background.card,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
     borderRadius: borderRadius.lg,
     borderWidth: 1.5,
     borderColor: 'transparent',
     alignItems: 'center',
-    minWidth: 80,
+    minWidth: 90,
+  },
+  voiceChipHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   voiceChipSelected: {
     borderColor: colors.primary[500],
@@ -545,6 +787,16 @@ const styles = StyleSheet.create({
   },
   voiceNameSelected: {
     color: colors.primary[500],
+  },
+  qualityBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  qualityText: {
+    ...typography.caption.small,
+    fontWeight: '700',
+    fontSize: 9,
   },
   voiceLanguage: {
     ...typography.caption.small,

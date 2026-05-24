@@ -7,7 +7,7 @@ export type RootStackParamList = {
   ForgotPassword: undefined;
   Permissions: undefined;
   ModelDownload: undefined;
-  ModelLoading: undefined;
+  ModelLoading: { modelId?: string } | undefined;
   Main: undefined;
 };
 
@@ -90,7 +90,7 @@ export interface GenerationStatus {
 // Document types
 export interface DocumentInfo {
   name: string;
-  type: 'pdf' | 'txt';
+  type: 'pdf' | 'txt' | 'epub';
   size: number;
   uri: string;
   pageCount?: number;

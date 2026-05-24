@@ -23,6 +23,7 @@ interface TextInputProps extends Omit<RNTextInputProps, 'style'> {
   inputStyle?: TextStyle;
   multiline?: boolean;
   numberOfLines?: number;
+  maxHeight?: number;
 }
 
 export const TextInput: React.FC<TextInputProps> = ({
@@ -36,6 +37,7 @@ export const TextInput: React.FC<TextInputProps> = ({
   inputStyle,
   multiline = false,
   numberOfLines = 1,
+  maxHeight = 200,
   ...props
 }) => {
   const [isFocused, setIsFocused] = useState(false);
@@ -76,7 +78,7 @@ export const TextInput: React.FC<TextInputProps> = ({
           { borderColor },
           isFocused && styles.inputContainerFocused,
           error && styles.inputContainerError,
-          multiline && { minHeight: numberOfLines * 24 + 28 },
+          multiline && { minHeight: numberOfLines * 24 + 28, maxHeight },
         ]}
       >
         {leftIcon && <View style={styles.leftIcon}>{leftIcon}</View>}
@@ -96,6 +98,7 @@ export const TextInput: React.FC<TextInputProps> = ({
           multiline={multiline}
           numberOfLines={numberOfLines}
           textAlignVertical={multiline ? 'top' : 'center'}
+          scrollEnabled={multiline}
         />
         {rightIcon && (
           <TouchableOpacity

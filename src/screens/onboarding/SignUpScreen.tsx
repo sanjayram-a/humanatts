@@ -8,6 +8,7 @@ import {
   Platform,
   ScrollView,
   StatusBar,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -17,6 +18,7 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { Button, TextInput } from '../../components/common';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { RootStackParamList } from '../../types';
+import { signUpWithEmail, signInWithGoogle, isSupabaseConfigured } from '../../services/auth';
 
 type Props = {
   navigation: NativeStackNavigationProp<RootStackParamList, 'SignUp'>;
@@ -67,20 +69,73 @@ const SignUpScreen: React.FC<Props> = ({ navigation }) => {
     if (!validateForm()) return;
 
     setIsLoading(true);
-    // Auth is skipped - navigate directly to permissions
-    setTimeout(() => {
+    setErrors({});
+
+    try {
+      if (!isSupabaseConfigured()) {
+        // Auth not configured, proceed directly
+        navigation.navigate('Permissions');
+        return;
+      }
+
+      const result = await signUpWithEmail(email, password, name);
+      
+      if (result.error) {
+        // Handle specific error messages
+        if (result.error.includes('already registered')) {
+          setErrors({ email: 'This email is already registered' });
+        } else if (result.error.includes('password')) {
+          setErrors({ password: result.error });
+        } else {
+          Alert.alert('Sign Up Failed', result.error);
+        }
+      } else if (result.user) {
+        // Success - check if email confirmation is required
+        if (result.user.identities?.length === 0) {
+          Alert.alert(
+            'Check Your Email',
+            'We sent you a confirmation link. Please verify your email to continue.',
+            [{ text: 'OK', onPress: () => navigation.navigate('SignIn') }]
+          );
+        } else {
+          navigation.navigate('Permissions');
+        }
+      } else {
+        // No user returned, likely confirmation email sent
+        Alert.alert(
+          'Check Your Email',
+          'We sent you a confirmation link. Please verify your email to continue.',
+          [{ text: 'OK', onPress: () => navigation.navigate('SignIn') }]
+        );
+      }
+    } catch (err) {
+      Alert.alert('Error', 'An unexpected error occurred. Please try again.');
+    } finally {
       setIsLoading(false);
-      navigation.navigate('Permissions');
-    }, 500);
+    }
   };
 
   const handleGoogleSignUp = async () => {
     setIsLoading(true);
-    // Auth is skipped - navigate directly to permissions
-    setTimeout(() => {
+
+    try {
+      if (!isSupabaseConfigured()) {
+        // Auth not configured, proceed directly
+        navigation.navigate('Permissions');
+        return;
+      }
+
+      const result = await signInWithGoogle();
+      
+      if (result.error) {
+        Alert.alert('Google Sign Up Failed', result.error);
+      }
+      // OAuth flow will redirect, so we don't navigate here
+    } catch (err) {
+      Alert.alert('Error', 'An unexpected error occurred. Please try again.');
+    } finally {
       setIsLoading(false);
-      navigation.navigate('Permissions');
-    }, 500);
+    }
   };
 
   return (

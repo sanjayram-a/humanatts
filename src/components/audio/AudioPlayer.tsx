@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   Animated,
   PanResponder,
+  LayoutChangeEvent,
 } from 'react-native';
 import { Audio } from 'expo-av';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -37,9 +38,52 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [position, setPosition] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [isSeeking, setIsSeeking] = useState(false);
+  const [seekPosition, setSeekPosition] = useState(0);
 
   const progressAnimation = useRef(new Animated.Value(0)).current;
   const waveformAnimation = useRef(new Animated.Value(0)).current;
+  const progressBarWidth = useRef(0);
+  const progressBarX = useRef(0);
+
+  // PanResponder for drag-to-seek
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: async (e) => {
+        setIsSeeking(true);
+        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        const locationX = e.nativeEvent.locationX;
+        const percentage = Math.max(0, Math.min(1, locationX / progressBarWidth.current));
+        setSeekPosition(percentage);
+      },
+      onPanResponderMove: (e, gestureState) => {
+        const newX = gestureState.moveX - progressBarX.current;
+        const percentage = Math.max(0, Math.min(1, newX / progressBarWidth.current));
+        setSeekPosition(percentage);
+      },
+      onPanResponderRelease: async (e, gestureState) => {
+        const newX = gestureState.moveX - progressBarX.current;
+        const percentage = Math.max(0, Math.min(1, newX / progressBarWidth.current));
+        await seekTo(percentage);
+        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        setIsSeeking(false);
+      },
+      onPanResponderTerminate: () => {
+        setIsSeeking(false);
+      },
+    })
+  ).current;
+
+  const handleProgressBarLayout = (e: LayoutChangeEvent) => {
+    progressBarWidth.current = e.nativeEvent.layout.width;
+    progressBarX.current = e.nativeEvent.layout.x;
+    // Get absolute position
+    e.target.measureInWindow((x: number) => {
+      progressBarX.current = x;
+    });
+  };
 
   useEffect(() => {
     if (externalSound) {
@@ -154,6 +198,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   };
 
   const progress = duration > 0 ? position / duration : 0;
+  const displayProgress = isSeeking ? seekPosition : progress;
+  const displayPosition = isSeeking ? seekPosition * duration : position;
 
   if (compact) {
     return (
@@ -184,10 +230,11 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
       {/* Waveform Visualization */}
       <View style={styles.waveformContainer}>
         {[...Array(20)].map((_, i) => {
-          const height = 20 + Math.sin(i * 0.5) * 15 + Math.random() * 10;
-          const animatedHeight = waveformAnimation.interpolate({
+          const baseHeight = 20 + Math.sin(i * 0.5) * 15 + Math.random() * 10;
+          // Use scaleY transform instead of height for native driver support
+          const animatedScale = waveformAnimation.interpolate({
             inputRange: [0, 1],
-            outputRange: [height, height * 1.3],
+            outputRange: [1, 1.3],
           });
 
           return (
@@ -196,7 +243,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
               style={[
                 styles.waveformBar,
                 {
-                  height: isPlaying ? animatedHeight : height,
+                  height: baseHeight,
+                  transform: isPlaying ? [{ scaleY: animatedScale }] : [],
                   opacity: i / 20 <= progress ? 1 : 0.3,
                 },
               ]}
@@ -206,34 +254,33 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
       </View>
 
       {/* Progress Bar */}
-      <TouchableOpacity
+      <View
         style={styles.progressContainer}
-        activeOpacity={1}
-        onPress={(e) => {
-          const { locationX, target } = e.nativeEvent;
-          // Get width and calculate percentage
-          // This is a simplified version - for full implementation use onLayout
-        }}
+        onLayout={handleProgressBarLayout}
+        {...panResponder.panHandlers}
       >
         <View style={styles.progressTrack}>
           <LinearGradient
             colors={colors.gradients.primary}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
-            style={[styles.progressFill, { width: `${progress * 100}%` }]}
+            style={[styles.progressFill, { width: `${displayProgress * 100}%` }]}
           />
           <View
             style={[
               styles.progressThumb,
-              { left: `${progress * 100}%` },
+              { left: `${displayProgress * 100}%` },
+              isSeeking && styles.progressThumbActive,
             ]}
           />
         </View>
-      </TouchableOpacity>
+      </View>
 
       {/* Time Display */}
       <View style={styles.timeContainer}>
-        <Text style={styles.timeText}>{formatTime(position)}</Text>
+        <Text style={[styles.timeText, isSeeking && styles.timeTextSeeking]}>
+          {formatTime(displayPosition)}
+        </Text>
         <Text style={styles.timeText}>{formatTime(duration)}</Text>
       </View>
 
@@ -372,6 +419,14 @@ const styles = StyleSheet.create({
     marginLeft: -8,
     ...shadows.md,
   },
+  progressThumbActive: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    top: -7,
+    marginLeft: -10,
+    backgroundColor: colors.primary[400],
+  },
   timeContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -380,6 +435,10 @@ const styles = StyleSheet.create({
   timeText: {
     ...typography.caption.large,
     color: colors.text.tertiary,
+  },
+  timeTextSeeking: {
+    color: colors.primary[400],
+    fontWeight: '600',
   },
   controlsContainer: {
     flexDirection: 'row',
