@@ -1,6 +1,4 @@
-<<<<<<< HEAD
-# humanatts
-=======
+
 # Humana TTS
 
 A beautiful React Native + Expo app for converting text to natural speech using on-device AI.
