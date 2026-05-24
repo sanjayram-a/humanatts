@@ -95,7 +95,7 @@ To enable authentication, set up Supabase and update the configuration in `src/s
 
 ## License
 
-MIT License - See LICENSE file for details.
+Apache-2.0 license - See LICENSE file for details.
 
 ## Acknowledgments
 
